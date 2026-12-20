@@ -703,20 +703,35 @@ private struct KeyRecorderField: View {
 final class RecorderView: NSView {
     var onCapture: ((String) -> Void)?
     var keys = KeyMapping()
+    private let label = NSTextField(labelWithString: "")
     var displayed = "" {
-        didSet { setAccessibilityValue(displayed.isEmpty ? "" : KeyNotation.pretty(displayed)) }
+        didSet {
+            setAccessibilityValue(displayed.isEmpty ? "" : KeyNotation.pretty(displayed))
+            updateLabel()
+        }
     }
 
     /// Focus alone never arms. A keyboard user who tabbed onto a row and pressed Tab again
     /// re-keyed that binding to plain `tab` and saved it, and in `main` mode that took the Tab
     /// key away from every app.
-    private(set) var isArmed = false
+    private(set) var isArmed = false { didSet { updateLabel() } }
 
     /// A hand-drawn `NSView` is invisible to accessibility unless it says otherwise, and this
     /// one is the primary control of the tab. A button, not a text field: VoiceOver's press
     /// arms a button, and nothing can be typed into this.
     override init(frame: NSRect) {
         super.init(frame: frame)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.cell?.usesSingleLineMode = true
+        label.cell?.lineBreakMode = .byTruncatingTail
+        label.setAccessibilityElement(false)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        updateLabel()
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Shortcut recorder")
@@ -799,6 +814,15 @@ final class RecorderView: NSView {
     private static let promptFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
     private static let notationFont = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
 
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    // Let AppKit lay out text. Measuring NSString in draw could crash CoreText on redraw.
+    private func updateLabel() {
+        label.stringValue = !displayed.isEmpty ? KeyNotation.pretty(displayed) : (isArmed ? "Press a shortcut…" : "Click to record")
+        label.font = displayed.isEmpty ? Self.promptFont : Self.notationFont
+        label.textColor = displayed.isEmpty ? NSColor.placeholderTextColor : NSColor.labelColor
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
         (isArmed ? NSColor.controlAccentColor.withAlphaComponent(0.14) : NSColor.textBackgroundColor).setFill()
@@ -806,33 +830,6 @@ final class RecorderView: NSView {
         (isArmed ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
         path.lineWidth = isArmed ? 2 : 1
         path.stroke()
-
-        let text = !displayed.isEmpty ? KeyNotation.pretty(displayed) : (isArmed ? "Press a shortcut…" : "Click to record")
-        // Monospace is for the captured notation -- something the user could type into their
-        // config. The instructional placeholder is prose and takes the system face, the same
-        // split the colour below already makes.
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: displayed.isEmpty ? Self.promptFont : Self.notationFont,
-            .foregroundColor: displayed.isEmpty ? NSColor.placeholderTextColor : NSColor.labelColor,
-            .paragraphStyle: paragraph,
-        ]
-        let size = (text as NSString).size(withAttributes: attrs)
-        let inset: CGFloat = 8
-        let rect = NSRect(x: inset, y: (bounds.height - size.height) / 2,
-                          width: max(0, bounds.width - inset * 2), height: size.height)
-        // `draw(with:options:attributes:context:)`, not `draw(in:withAttributes:)`: the latter
-        // ignores `paragraph.lineBreakMode` entirely and hard-clips at the rect edge mid-glyph
-        // with no ellipsis, so a binding like `alt-shift-leftSquareBracket` sheared off instead
-        // of truncating. This overload honours the paragraph style. The 3-arg sibling without
-        // `context:` does too, but is in `NSStringDrawingDeprecated`.
-        (text as NSString).draw(
-            with: rect,
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            attributes: attrs,
-            context: nil,
-        )
     }
 }
 
