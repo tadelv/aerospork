@@ -336,6 +336,34 @@ final class NativeTabsTest: XCTestCase {
         assertEquals(window.tabTitles, ["one", "two"])
         assertEquals(FakeAxNode(role: kAXWindowRole, children: [FakeAxNode(role: kAXToolbarRole)]).tabTitles, nil)
     }
+
+    func testSplitTabsReuniteAfterARefreshMissesTheGroup() async throws {
+        _ = tiles([1, 1])
+        try await refresh([2: 1])
+        try await refresh([:])
+        try await refresh([2: 1])
+        assertEquals(order, [1])
+        assertEquals(waiting, [2])
+    }
+
+    func testTabsStayTogetherWhenFramesDisagree() {
+        let parked = Rect(topLeftX: 0, topLeftY: 0, width: 800, height: 400)
+        let moved = Rect(topLeftX: 400, topLeftY: 0, width: 800, height: 400)
+        let groups = [TabGroup(selected: 1, titles: ["a", "b"], frame: moved),
+                      TabGroup(selected: 3, titles: ["c", "d"], frame: parked)]
+        XCTAssertEqual(tabGroup(titled: "b", at: parked, among: groups)?.selected, 1)
+    }
+
+    func testSameFrameOnDifferentWorkspacesDoesNotMakeTabs() async throws {
+        let a = tiles([1])[0]
+        let other = Workspace.get(byName: "other")
+        let b = LayoutTestWindow.new(id: 2, parent: other.rootTilingContainer, adaptiveWeight: 1)
+        b.axRect = a.axRect
+        try await refresh([:])
+        assertEquals(order, [1])
+        XCTAssertTrue(b.nodeWorkspace === other)
+        XCTAssertTrue(waiting.isEmpty)
+    }
 }
 
 private struct FakeAxNode: AxUiElementMock {

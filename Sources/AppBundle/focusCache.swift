@@ -126,10 +126,10 @@ enum ScratchpadFocus: Equatable {
     // nil -- and the app's next, stale answer then counted as `macOsChangedItsMind` and bounced the
     // user anyway. `syncFocusFromMacOs` keeps unanswered reads out of this function entirely.
     //
-    // Focus on an EMPTY workspace while macOS goes on naming its last window needs no special case:
-    // that window is on another workspace, and the clause below already rejects it. Where it is NOT on
-    // another workspace -- a window appeared on the empty workspace the user is looking at and macOS
-    // focused it -- adopting is the right answer.
+    // After an unanswered read even a parked window can look like a new focus change.
+    // An empty workspace cannot issue a native focus request to counter that stale answer.
+    if focus.windowOrNil == nil, nativeFocused?.isHiddenInCorner == true,
+       nativeFocused?.visualWorkspace != focus.workspace { return }
     let theModelDrifted = nativeFocused?.windowId != focusedWindowId
         && nativeFocused?.visualWorkspace == focus.workspace
     if macOsChangedItsMind || theModelDrifted {
