@@ -19,7 +19,7 @@ if tree_changed; then
 fi
 
 ./script/install-dep.sh --swiftformat
-./.deps/swiftformat/swiftformat --lint .
+./.deps/swiftformat/swiftformat --config .swiftformat --lint .
 ./script/install-dep.sh --swiftlint
 ./.deps/swiftlint/swiftlint lint --quiet
 
