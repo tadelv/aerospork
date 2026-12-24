@@ -11,7 +11,12 @@ private var focusedApp: (any AbstractApp)? {
             return appForTests
         } else {
             check(appForTests == nil)
-            return try await NSWorkspace.shared.frontmostApplication.flatMapAsyncMainActor(MacApp.getOrRegister)
+            // AeroSpork's own Settings window, which `MacApp.getOrRegister` never takes.
+            if NSApp.isActive, NSApp.keyWindow != nil { throw NativeFocusUnregistered() }
+            guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+            let app = try await MacApp.getOrRegister(front)
+            if app == nil, MacApp.failedPids[front.processIdentifier] != nil { throw NativeFocusUnregistered() }
+            return app
         }
     }
 }
@@ -21,9 +26,35 @@ private var focusedApp: (any AbstractApp)? {
 /// Not the same answer as `nil`, "no focused window". See `syncFocusFromMacOs`.
 struct NativeFocusUnknown: Error {}
 
+/// macOS named a focused window that AeroSpork does not have: its own Settings window, one that waits for the
+/// mouse button to come up, or one whose registration, or whose app's, failed.
+struct NativeFocusUnregistered: Error {}
+
+/// Whether the last answered read said so. The keyboard is then in a window the user chose, so AeroSpork must not
+/// pick another one to give it to (#97).
+@MainActor private(set) var nativeFocusIsUnregistered = false
+
+/// The user types in a window that `focus` cannot name: one we don't have, a popup, or one of an app that came to
+/// the front and does not answer.
+@MainActor private var keyboardIsElsewhere = false
+
+/// Whether `focus` would name another window than the one the user types in. Not while macOS carries out a focus
+/// request of ours.
+@MainActor var focusedWindowIsBehindAnother: Bool { keyboardIsElsewhere && !nativeFocusIsPending }
+
+@MainActor func resetNativeFocusReadForTests() {
+    nativeFocusIsUnregistered = false
+    keyboardIsElsewhere = false
+}
+
+/// Nil also for a window AeroSpork does not have.
 @MainActor
 func getNativeFocusedWindow() async throws -> Window? {
-    try await focusedApp?.getFocusedWindow()
+    do {
+        return try await focusedApp?.getFocusedWindow()
+    } catch is NativeFocusUnregistered {
+        return nil
+    }
 }
 
 /// Takes macOS's focused window into the model -- unless the app did not answer.
@@ -36,12 +67,18 @@ func getNativeFocusedWindow() async throws -> Window? {
 @MainActor
 func syncFocusFromMacOs() async throws {
     let nativeFocused: Window?
+    var app: (any AbstractApp)? = nil
     do {
-        let app = try await focusedApp
+        app = try await focusedApp
         nativeFocused = try await app?.getFocusedWindow() ?? app.flatMap(windowBehindFullscreen)
+        nativeFocusIsUnregistered = false
     } catch is NativeFocusUnknown {
         debugLog("focused-window read went unanswered; keeping the model's focus as it is")
+        if app?.pid != focus.windowOrNil?.app.pid { keyboardIsElsewhere = true }
         return
+    } catch is NativeFocusUnregistered {
+        nativeFocused = nil
+        nativeFocusIsUnregistered = true
     }
     if let nativeFocused { try await debugWindowsIfRecording(nativeFocused) }
     switch scratchpadFocus(for: nativeFocused) {
@@ -50,21 +87,22 @@ func syncFocusFromMacOs() async throws {
         case .focusBack(let window): window.nativeFocus()
     }
     updateFocusCache(nativeFocused)
+    keyboardIsElsewhere = nativeFocusIsUnregistered || nativeFocused?.parent is MacosPopupWindowsContainer
     debugLog("FOCUS: native \(nativeFocused?.windowId ?? 0), model \(focusedWindowId ?? 0)")
 }
 
-/// The front app's window behind another app's native fullscreen window. macOS reports no focused window for the
-/// front app there, so focus stayed on the fullscreen window and a binding acted on it (#82). Only where a fullscreen
-/// window is, so clicking the desktop, which leaves Finder in front with no window, keeps focus where it was.
+/// macOS can report no focused window for an app behind another app's native fullscreen window (#82).
 @MainActor
-func windowBehindFullscreen(of app: any AbstractApp) -> Window? {
-    guard focus.windowOrNil?.app !== app else { return nil }
-    for workspace in Workspace.visible where workspace.children.contains(where: { $0 is MacosFullscreenWindowsContainer && !$0.children.isEmpty }) {
-        // Tiled or floating: a minimized or hidden window is not behind anything.
-        if let window = workspace.mostRecentWindowRecursive(where: { $0.app === app && ($0.parent is TilingContainer || $0.isFloating) }) {
-            debugLog("FOCUS: \(app.bundleId ?? "?") has no focused window; window \(window.windowId) is behind a fullscreen window")
-            return window
-        }
+private func windowBehindFullscreen(of app: any AbstractApp) -> Window? {
+    let current = focus
+    guard current.windowOrNil?.app !== app else { return nil }
+    let candidates = Workspace.visible.compactMap { workspace -> Window? in
+        guard let fullscreen = workspace.children.first(where: { $0 is MacosFullscreenWindowsContainer }),
+              fullscreen.mostRecentWindowRecursive(where: { $0.app !== app }) != nil else { return nil }
+        return workspace.mostRecentWindowRecursive { $0.app === app && ($0.parent is TilingContainer || $0.isFloating) }
     }
-    return nil
+    // MRU is local to a workspace. Never let dictionary order choose between displays.
+    guard let window = candidates.first(where: { $0.nodeWorkspace === current.workspace }) ?? candidates.singleOrNil() else { return nil }
+    debugLog("FOCUS: \(app.bundleId ?? "?") has no focused window; window \(window.windowId) is behind a fullscreen window")
+    return window
 }
