@@ -59,6 +59,9 @@ if test $rebuild -eq 1; then
 fi
 
 app=/Applications/AeroSpork-Debug.app
+if test $launch -eq 1; then
+    quit_running_app com.wbs.aerospork 'AeroSpork.app' 'release app (AeroSpork)'
+fi
 quit_running_app com.wbs.aerospork.debug 'AeroSpork-Debug.app' 'debug app (AeroSpork-Debug)'
 rm -rf "$app"
 cp -R .debug/AeroSpork-Debug.app "$app"
@@ -70,7 +73,7 @@ echo "Installed debug app to $app"
 # of .debug/ is picked up without re-running the install.
 mkdir -p ~/bin
 ln -sf "$(pwd)/.debug/aerospork" ~/bin/aerospork-debug
-if ! echo ":$PATH:" | grep -q ":$HOME/bin:"; then
+if [[ ":$PATH:" != *":$HOME/bin:"* ]]; then
     echo "NOTE: ~/bin is not on PATH; run the CLI as ~/bin/aerospork-debug or add ~/bin to PATH"
 fi
 if test $launch -eq 1; then

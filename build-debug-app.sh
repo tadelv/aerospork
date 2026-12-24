@@ -4,16 +4,11 @@ source ./script/setup.sh
 
 echo "Building debug .app bundle..."
 
-# Build the executables using swift build
-./generate.sh --ignore-xcodeproj
-swift build
-swift build --target AppBundleTests
-
-# Clean and create .debug directory
-rm -rf .debug && mkdir -p .debug
+./build-debug.sh
 
 # Create .app bundle structure
 APP_BUNDLE=".debug/AeroSpork-Debug.app"
+rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
@@ -79,10 +74,6 @@ fi
 echo "Code signing bundle as '$codesign_identity'..."
 codesign -s "$codesign_identity" -f --deep --entitlements resources/aerospork.entitlements "$APP_BUNDLE"
 
-# Also copy CLI for convenience
-echo "Copying CLI..."
-cp .build/debug/aerospork .debug/aerospork
-
 echo ""
 echo "✅ Debug .app bundle created successfully!"
 echo ""
@@ -91,7 +82,8 @@ echo "  • Double-click: .debug/AeroSpork-Debug.app"
 echo "  • Or from Terminal: open .debug/AeroSpork-Debug.app"
 echo ""
 echo "To view logs:"
-echo "  • Open Console.app and filter by 'aerospork' or 'com.wbs.aerospork.debug'"
+echo "  • log stream --debug --predicate 'subsystem == \"com.wbs.aerospork.debug\"'"
+echo "  • Or Console.app, subsystem com.wbs.aerospork.debug, with Action > Include Debug Messages on"
 echo ""
 echo "Config file location:"
 echo "  • ~/.aerospork-debug.toml (will use bundled default if not exists)"

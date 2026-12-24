@@ -10,279 +10,136 @@
 
 </div>
 
-AeroSpork is an i3-style tiling window manager for macOS. Windows are leaves of a layout tree,
-workspaces are emulated rather than mapped onto native Spaces, and nothing requires disabling System
-Integrity Protection. It is configured in TOML, driven from a CLI, and ships a settings GUI.
+AeroSpork is an i3-style tiling window manager for macOS 13 and later. Use keyboard shortcuts,
+the menu bar or the CLI to arrange windows and switch virtual workspaces. Configure it in
+Settings or TOML. System Integrity Protection stays on.
 
-It is a fork of [AeroSpace](https://github.com/nikitabobko/AeroSpace) by Nikita Bobko, which is
-where the tree model, the workspace emulation and most of the command surface come from. Both are
-MIT licensed; see [`legal/`](legal/).
+AeroSpork is a Swift fork of [AeroSpace](https://github.com/nikitabobko/AeroSpace) by Nikita Bobko.
+Both projects use the MIT license. See [credits and licenses](legal/).
 
 <div align="center">
   <img src="docs/assets/layout-modes.png" alt="Tiles layout beside accordion layout" width="820">
 </div>
 
-## Why I forked it
+## Quick start
 
-I ran AeroSpace daily on four monitors behind a DisplayLink dock, and three things wore me down. It
-felt sluggish. Long sessions drifted, so state that was correct at login was not correct by the
-evening. And the DisplayLink panels were a coin flip: workspaces came back on the wrong screens
-after every undock, because monitors are matched by name, regex or index, and none of those survive
-a redock. Two identical displays are indistinguishable to a name match.
+1. Install with Homebrew:
 
-I sent the monitor work upstream as
-[PR #1526](https://github.com/nikitabobko/AeroSpace/pull/1526) in July 2025. It was closed the next
-day without review. That is the maintainer's call on their own project, and upstream is clear that
-it keeps a deliberately small surface, so I kept the work here instead.
+   ```bash
+   brew install --cask wbsmolen/tap/aerospork
+   ```
 
-What that turned into, in this codebase:
+2. Open AeroSpork. macOS asks for Accessibility permission, and AeroSpork waits in the menu bar.
+3. Open System Settings > Privacy & Security > Accessibility, and enable AeroSpork.
+4. AeroSpork starts by itself and tiles the windows on your screen.
+5. Try the default bindings: `alt-h/j/k/l` move the focus, `alt-shift-h/j/k/l` move a window,
+   `alt-1` to `alt-9` switch workspaces, `alt-shift-2` sends a window to workspace 2, and
+   `alt-slash` and `alt-comma` change the layout.
+6. To change anything, open Settings from the menu bar icon.
 
-- **The DisplayLink problem** is `model/MonitorFingerprint.swift`. A display is matched on the
-  per-display UUID first, then EDID vendor/model/serial from CoreGraphics, then name, then size.
-  DisplayLink panels report no EDID at all, so the UUID is the only key that separates two of them.
-  Screen reconfiguration is also debounced, because a dock connects in several stages and fires the
-  change notification more than once.
-- **The sluggishness** is two changes rather than a rewrite. Bursts of accessibility events coalesce
-  into one layout pass on a 50ms debounce (`util/RefreshDebouncer.swift`), and `MacApp.setFrame`
-  skips the AX write when a window already sits at its target frame, which matters over a
-  DisplayLink link where every write repaints a framebuffer. I have not published speedup numbers;
-  `dev-docs/performance.md` says which measurements exist and why the benchmark could not settle
-  the rest.
-- **The drift** is mostly workspace lifecycle. Workspaces are created on demand and released when
-  they empty, instead of being materialized for every name a keybinding mentions.
+If you use several monitors, check the [tradeoffs of separate Spaces](https://aerospork.app/docs/guide.html#a-note-on-displays-have-separate-spaces)
+before changing that setting. Keep it on if you use another display while an app is in native fullscreen.
 
-## Tech stack
+## Window placement
 
-| Concern | Implementation |
-|---|---|
-| Language | Swift, 6.0 language mode (`Package.swift`); `.swift-version` pins toolchain 6.4 |
-| Minimum OS | macOS 13.0 (Ventura) |
-| UI | SwiftUI/AppKit: a `MenuBarExtra` and a native pane-toolbar `Settings` scene |
-| Third-party dependencies | TOMLKit (config parsing) and Sparkle (in-app updates) |
-| CLI/app IPC | POSIX `AF_UNIX` stream socket, length-prefixed framing (`Sources/Common/util/UnixSocket.swift`) |
-| Global hotkeys | Carbon `RegisterEventHotKey` (`config/HotkeyBinding.swift`) |
-| Volume control | CoreAudio (`util/SystemVolume.swift`) |
-| Display identity | CoreGraphics `CGDisplayCreateUUIDFromDisplayID`, `CGDisplayVendorNumber`, `CGDisplayModelNumber`, `CGDisplaySerialNumber` |
-| Window IDs | C shim over the private `_AXUIElementGetWindow` (`Sources/PrivateApi/`) |
-| Build | SwiftPM for the CLI and debug builds; XcodeGen plus `xcodebuild` for the `.app`, since SwiftPM cannot produce a bundle |
+By default, a new window shares the row with its neighbors. In **Settings → General → New windows
+open**, choose **Nested** to alternate split directions or **Longer side** to split a wide tile into
+columns and a tall tile into rows. Both choices apply to new windows. Choose **Beside** to return to
+the default. See [placement examples and exceptions](https://aerospork.app/docs/guide.html#new-window-placement).
 
-### Why these choices
+- [Pin workspaces to displays](https://aerospork.app/docs/guide.html#pin-a-workspace-to-a-monitor),
+  including identical DisplayLink panels, by display UUID.
+- [Send new windows to a workspace](https://aerospork.app/docs/guide.html#send-an-app-to-a-workspace)
+  with a window rule.
+- [Keep a floating window visible](https://aerospork.app/docs/guide.html#sticky-windows)
+  across workspace switches.
 
-If you are weighing this against upstream, the reasoning matters more than the table.
+## Coming from AeroSpace
 
-**Two dependencies instead of four, and each removal was a wrapper going away.** BlueSocket was
-wrapping a local Unix socket, so it became `AF_UNIX` directly. HotKey was wrapping Carbon's
-`RegisterEventHotKey`, which is one call plus the bookkeeping to unregister it. ISSoundAdditions was wrapping CoreAudio.
-swift-collections supplied one ordered dictionary. The ANTLR-generated shell grammar parsed command
-strings that `/bin/bash -c` already parses. Every one of those is a thing that can break on an OS
-update, or need a version bump before the app can be rebuilt, in exchange for code the platform
-already provides. Sparkle is the one addition, and only because there is no App Store update path
-to inherit.
+With no AeroSpork config, Settings offers **Import config**. It copies your file, updates CLI and
+environment variable names, and leaves the original in place. Review [migration and command
+differences](https://aerospork.app/docs/guide.html#coming-from-aerospace) before switching.
+AeroSpork keeps a `<name>.pre-v2` backup when it converts an older config to the current syntax.
 
-**Display identity comes from CoreGraphics, not IOKit.** Upstream reads EDID through
-`IOServiceMatching("IODisplayConnect")`. That IOKit class does not exist on Apple Silicon, so the
-iterator yields nothing and vendor/model/serial come back `nil` for every display. CoreGraphics
-returns the same values and adds the per-display UUID, which is the only field that survives a
-DisplayLink dock.
+## Other ways to install
 
-**The private `_AXUIElementGetWindow` stays, and it costs something.** It is the only way to get a
-window id that is stable across refreshes, and window identity is what the whole tree is keyed on.
-The price is that the Mac App Store is permanently out: private symbols fail review, and the
-Accessibility APIs this app is built on do not work in a sandbox anyway. Hence Developer ID signing,
-notarization, and Sparkle rather than TestFlight.
+Download `aerospork-v<version>.zip`, the notarized universal (arm64 + x86_64) build, from the
+[releases page](https://github.com/wbsmolen/aerospork/releases), and move `AeroSpork.app` to
+`/Applications`. To install the CLI, open **Settings → General → Command-line tool** or
+[create the link manually](https://aerospork.app/docs/guide.html#manual-installation).
 
-**Workspace placement survives a restart of AeroSpork.** Workspaces are emulated, so nothing
-outside the process knows a window belongs to one; at a cold start a window is bound by where it
-physically sits, and the workspace chosen for each monitor is the first key-bound name in sort order
-— which a named workspace like `A` can never be. Placement is now remembered, keyed on the window id
-the macOS window server issues. That id is stable for exactly as long as that server runs, so an
-update, a crash or a Quit keeps it and a logout, a reboot or an application relaunching does not.
-Where the id is gone there is no honest way to recognise a window — every terminal window reports the
-same accessibility identifier — so it falls back to placing by location rather than guessing, and
-`on-window-detected` remains the way to state intent.
+On the second launch, AeroSpork asks whether to check for updates automatically. Choose
+**Check for updates…** in the menu bar to check now. See the [privacy page](https://aerospork.app/privacy.html)
+for what stays on your Mac and what Sparkle sends during updates. See [release notes](CHANGELOG.md)
+for changes in each version.
 
-**The Xcode project is generated, not committed.** `project.yml` plus XcodeGen produces it, because
-SwiftPM cannot build an app bundle but a checked-in `.pbxproj` is a merge conflict waiting to happen.
-Debug builds skip Xcode entirely.
+## Configure
 
-**The config writer is line-based on purpose.** Re-serializing the whole file would be far simpler,
-and would destroy every comment plus anything the GUI cannot model, such as per-monitor gap arrays.
-Instead it rewrites only the keys you changed, preserves what the panes cannot model (a rich
-monitor fingerprint, a fallback list) field for field on every save, and refuses the few shapes it
-cannot rewrite safely, pointing you at the Raw TOML pane. That is what makes a GUI safe to put on
-top of a dotfile.
-
-```
-Sources/
-├── aerosporkApp/    # app entry point (@main)
-├── AppBundle/       # the window manager: tree/, layout/, command/, config/, model/, mouse/, ui/
-├── Cli/             # command-line client
-├── Common/          # shared with the CLI, incl. the socket implementation
-└── PrivateApi/      # C shim for _AXUIElementGetWindow
-```
-
-## Differences from AeroSpace
-
-The tree model, virtual workspaces, SIP-free operation, TOML config and the CLI are inherited and
-behave the same way. Only the deltas are listed.
-
-| | AeroSpace | AeroSpork |
-|---|:---:|:---:|
-| Monitor matching by hardware UUID / EDID | ❌ &nbsp;name, regex or number only | ✅ &nbsp;also pins DisplayLink panels |
-| Settings GUI | ❌ &nbsp;"will never provide a GUI for configuration" | ✅ &nbsp;7 native panes |
-| Notarized builds | ❌ | ✅ &nbsp;signed, notarized, stapled |
-| Third-party dependencies | 4 | **2** |
-| Config schema | one syntax | v2 shorthand, older syntax still parses |
-| Windows keep their workspace across a restart | ❌ | ✅ &nbsp;also their monitor |
-| Command surface | **larger** | smaller |
-| Maturity | **public beta, larger community** | younger fork |
-
-<sub>Upstream column checked against
-<a href="https://github.com/nikitabobko/AeroSpace">nikitabobko/AeroSpace</a> <code>main</code> on 2026-07-29: its README
-says AeroSpace "will never provide a GUI for configuration" and that "it's not notarized", its
-<code>Package.swift</code> declares four dependencies, and its guide documents monitor patterns as
-main/secondary/number/regex only.</sub>
-
-**Config schema.** `mod` plus `workspaces` generates the usual i3 keymap, and `[keys]`, `[monitors]`
-and `[on-window]` replace the longer upstream spellings. An existing config is migrated once on
-first launch, and only when the result is proven to parse to the same effective configuration;
-otherwise the file is left alone. The original is kept beside it as `*.pre-v2`.
-
-**Settings GUI.** Seven native preference panes in a compact macOS toolbar, over a
-comment-preserving writer that only rewrites the keys you changed. Opening Settings and changing
-nothing leaves the file byte-identical, and editing one section never rewrites another. The selected
-pane is remembered. Raw TOML validates against the same parser the app uses at startup and adds
-native Find, line numbers, restrained syntax highlighting, section navigation, cursor position, and
-clickable source diagnostics, so no config key is unreachable from the GUI.
-
-### Coming from AeroSpace
-
-A fork, not a drop-in replacement. Configs and scripts need small edits.
-
-- `AEROSPACE_*` environment variables are gone and not aliased. A script reading
-  `$AEROSPACE_FOCUSED_WORKSPACE` gets an empty string with no error. The names are
-  `AEROSPORK_FOCUSED_WORKSPACE`, `AEROSPORK_PREV_WORKSPACE`, `AEROSPORK_WINDOW_ID` and
-  `AEROSPORK_WORKSPACE`.
-- `if.during-aerospace-startup` is spelled `if.during-aerospork-startup`. Unknown keys are fatal, so
-  the old spelling fails at startup and names the line.
-- Feature parity is a non-goal. The fork carries less surface area than upstream.
-
-## Installation
-
-Download the notarized universal (arm64 + x86_64) build from the
-[releases page](https://github.com/wbsmolen/aerospork/releases), move `AeroSpork.app` to
-`/Applications`, and grant Accessibility permission when prompted. A Homebrew cask is published at
-[`wbsmolen/tap`](https://github.com/wbsmolen/homebrew-tap):
-
-```bash
-brew install --cask wbsmolen/tap/aerospork
-```
-
-Both the tap and this repository are public, so either route works without a GitHub account.
-
-Installed copies check for updates themselves through [Sparkle](https://sparkle-project.org),
-against a signed appcast served from
-[`aerospork.app/appcast.xml`](https://aerospork.app/appcast.xml). Updates are verified against an
-EdDSA public key in the app's Info.plist, so a build refuses anything it cannot verify. Automatic
-checking is off until you allow it; **Check for Updates…** in the menu bar checks on demand. There
-is no App Store update path to inherit, because the Accessibility APIs this app is built on do not
-work in a sandbox.
-
-Because update checks are the only network request AeroSpork can make, and the Accessibility
-permission it needs is a broad one, [aerospork.app/privacy.html](https://aerospork.app/privacy.html)
-sets out exactly what is stored, what is sent, and what is not: no analytics, no telemetry, and no
-system profile.
-
-## Configuration
-
-The rendered docs live at [aerospork.app/docs](https://aerospork.app/docs/guide.html) — the guide,
-the command reference, and goodies — and the same content is in [`docs/`](docs/) here.
-
-AeroSpork reads whichever of these exists, and reports an error at startup if both do:
-`~/.aerospork.toml` or `${XDG_CONFIG_HOME}/aerospork/aerospork.toml` (`XDG_CONFIG_HOME` defaults to
-`~/.config`). With neither, it falls back to a complete default bundled in the app, also checked in
-as [`docs/config-examples/default-config.toml`](docs/config-examples/default-config.toml). Saved
-changes hot-reload, so you never need to run `reload-config` by hand.
+Use one file, either `~/.aerospork.toml` or `$XDG_CONFIG_HOME/aerospork/aerospork.toml`
+(usually `~/.config/aerospork/aerospork.toml`). With neither, AeroSpork uses the
+[default config](docs/config-examples/default-config.toml). Changes reload automatically.
+Review configs before using them because bindings and callbacks can run shell commands.
 
 ```toml
 mod = "alt"                 # generates the i3 keymap: alt-h/j/k/l, alt-shift-h/j/k/l, ...
-workspaces = "1-9"          # alt-1..9 to switch, alt-shift-1..9 to move a window
+workspaces = "1-9"          # these nine always exist; alt-1..9 to switch, alt-shift-1..9 to move a window
 
 [gaps]
 inner = 8
 outer = 8
 
 [keys]                      # anything here overrides a generated binding
-alt-enter = "exec-and-forget open -na Ghostty"
+alt-shift-semicolon = "mode service"
 
-[monitors]                  # pin a workspace to a screen
-1 = "main"
-2 = { uuid = "AAAAAAAA-0000-4000-8000-000000000001" }
+[keys.service]
+esc = ["reload-config", "mode main"]
+
+# [monitors]                # pin a workspace to a monitor
+# 2 = { uuid = "..." }      # from `aerospork list-monitors --format '%{monitor-fingerprint}'`
 
 [on-window]                 # where a window goes when it appears
 "com.apple.mail" = "move-node-to-workspace 3"
 ```
 
-Run `aerospork list-monitors --format '%{monitor-fingerprint}'` to get the values to paste into
-`[monitors]`. Open the GUI from the menu bar icon, with **⌘,** while AeroSpork is frontmost, or via
-`aerospork open-settings`, which is also valid in config and so bindable. Structured panes apply live
-on a 600ms debounce; Raw TOML has an explicit Apply, because half-typed TOML is invalid most
-of the time.
+Open Settings from the menu bar or with `aerospork open-settings`. Structured changes apply
+automatically. Use **Apply** in Raw TOML. See the [guide](https://aerospork.app/docs/guide.html)
+or [local documentation](docs/) for the full configuration reference.
 
-## CLI
-
-36 subcommands, with man pages and bash/fish/zsh completion. `exec-and-forget` is documented as a
-37th command but is config-only.
+## Use the CLI
 
 ```bash
 aerospork focus left                        # focus the window to the left
-aerospork workspace 1                       # switch workspace
-aerospork move-node-to-workspace 2          # move the focused window
-aerospork layout tiles horizontal vertical  # cycle layout
-aerospork list-monitors                     # connected displays and how they are identified
+aerospork workspace 1                       # switch to workspace 1
+aerospork move-node-to-workspace 2          # move the focused window to workspace 2
+aerospork list-monitors                     # the connected monitors
 aerospork --help
 ```
 
-Troubleshooting: `aerospork config --config-path` prints the file actually loaded. A path inside the
-`.app` bundle means no user config is loaded, either because you have none or because yours failed to
-parse; `aerospork reload-config --dry-run` parses without applying and says which. `aerospork
---version` reports both client and server. Logs go to the unified log, with no files and nothing to
-enable:
+Every command has a man page and completions for bash, fish and zsh. The
+[command reference](https://aerospork.app/docs/commands.html) lists them all.
 
-```bash
-log show --last 1h --predicate 'subsystem == "com.wbs.aerospork"' --style compact
-```
+## Get help
 
-Use `com.wbs.aerospork.debug` for a debug build and add `AND category == "config"` to narrow.
-`AEROSPORK_DEBUG_LOG=1` adds a verbose per-refresh trace. It is written at `.debug` level, which
-the unified log does not persist, so run the binary directly and read its stderr. See
-*Troubleshooting and bug reports* in [the guide](docs/guide.adoc) for what to attach to a report.
+To report a bug, follow
+[Troubleshooting and bug reports](https://aerospork.app/docs/guide.html#troubleshooting) in the guide,
+remove secrets and personal details from any attachments, then
+[open an issue](https://github.com/wbsmolen/aerospork/issues/new?template=bug_report.md).
+For a security problem, see [SECURITY.md](SECURITY.md).
 
-## Development
+## How it works
 
-```bash
-./build-debug.sh     # SwiftPM debug build into .debug/ (uses ~/.aerospork-debug.toml)
-./build-release.sh   # signed release; needs a Developer ID Application certificate
-./run-tests.sh       # tests, format and lint
-./build-docs.sh      # man pages and docs site
-```
+AeroSpork stores tiled windows in a tree. It switches workspaces by moving windows on and off
+screen. Across an app restart it restores layouts for windows that still have the same WindowServer
+IDs. A logout or reboot starts a new session. Use window rules for apps you reopen.
 
-The suite is headless, using a fake window tree and a mocked Accessibility layer, so it needs no real
-windows and no Accessibility permission. `Package.swift` uses SE-0439 trailing commas, so the floor is
-Swift 6.1 (Xcode 16.3); `.swift-version` pins 6.4 for reproducibility.
+The app uses Accessibility and the private `_AXUIElementGetWindow` API to identify windows.
+It coalesces bursts of notifications and skips redundant frame writes. See the
+[architecture](dev-docs/architecture.md) and [performance measurements](dev-docs/performance.md).
 
-[`dev-docs/redesign-v3/`](dev-docs/redesign-v3/) records the implemented native-settings decision,
-the verified light/dark ideal/compact mock matrix, and the production mapping.
-[`.claude/skills/aerospork-design/`](.claude/skills/aerospork-design/) holds the living design system:
-tokens, 32 components, three click-through UI kits and the brand artwork. It is derived from
-`Sources/AppBundle/ui/`, so the Swift is the source of truth. Read it before adding a settings
-surface. `UIChromeConsistencyTest` enforces the two rules that matter: shared controls live in
-[`SettingsChrome.swift`](Sources/AppBundle/ui/SettingsChrome.swift) and a pane never grows its own
-copy, and status symbols come from `StatusLabel.Kind` rather than string literals.
+## Contribute
 
-[`CONTRIBUTING.md`](CONTRIBUTING.md) covers the gate and the invariants the tests enforce.
-[`dev-docs/`](dev-docs/) has architecture notes, contributor setup including code signing, testing
-strategy and performance measurement.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build AeroSpork, run the checks and open a pull
+request.
 
 ## License
 

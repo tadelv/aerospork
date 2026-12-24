@@ -16,7 +16,7 @@ function SettingsApp({ framed = true, initialTab = 'general', banner = null, wid
   const currentTab = TABS.find((t) => t.id === tab) || TABS[0];
   const [settings, setSettings] = React.useState({
     startAtLogin: true, unhide: true, autoMove: true, menuBarIcon: true, dockIcon: false,
-    layout: 'tiles', orientation: 'auto', accordionPadding: 30, flatten: true, alternate: true,
+    layout: 'tiles', orientation: 'auto', newWindowPlacement: 'sibling', accordionPadding: 30, flatten: true, alternate: true,
     keyMapping: 'qwerty', innerH: 8, innerV: 8, outerTop: 32, outerBottom: 8, outerLeft: 8, outerRight: 8,
   });
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
@@ -35,7 +35,7 @@ function SettingsApp({ framed = true, initialTab = 'general', banner = null, wid
     <React.Fragment>
       <TabBar tabs={TABS} value={tab} onChange={setTab} />
       <div className="tab-body">
-        {banner === 'error' && <Banner kind="error">{'Your config was not loaded — AeroSpork is running built-in defaults. Fix the errors below and save; the config reloads by itself.\nline 12: unknown key ‘mods’'}</Banner>}
+        {banner === 'error' && <Banner kind="error">{'Your config was not loaded, so AeroSpork is running built-in defaults. Fix the error in Raw TOML or your editor; the config reloads by itself.\nline 12: unknown key ‘mods’'}</Banner>}
         {tab === 'general' && <GeneralTab s={settings} set={set} />}
         {tab === 'gaps' && <GapsTab s={settings} set={set} />}
         {tab === 'keys' && <KeysTab bindings={bindings} setBindings={setBindings} />}

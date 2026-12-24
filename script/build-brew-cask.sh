@@ -3,6 +3,9 @@ cd "$(dirname "$0")/.."
 source ./script/setup.sh
 
 zip_uri='' # mandatory
+# The local zip to hash and list, when --zip-uri is the URL it is published at. The cask then attests
+# to the bytes this machine built, not to whatever the server returned.
+zip_file=''
 cask_name='' # mandatory
 build_version="0.0.0-SNAPSHOT"
 # Must match what build-release.sh actually packs. publish-release.sh calls this script without
@@ -13,6 +16,7 @@ while test $# -gt 0; do
     case $1 in
         --build-version) build_version="$2"; shift 2;;
         --zip-uri) zip_uri="$2"; shift 2;;
+        --zip-file) zip_file="$2"; shift 2;;
         --app-bundle-dir-name) app_bundle_dir_name="$2"; shift 2;;
         --cask-name) cask_name="$2"; shift 2;;
         *) echo "Unknown arg $1"; exit 1;;
@@ -31,14 +35,17 @@ case "$cask_name" in
     *) echo "Unknown cask name: $cask_name. Allowed cask names: aerospork, aerospork-dev" > /dev/stderr; exit 1;;
 esac
 
-zip_file=''
-if test -f "$zip_uri"; then
+if test -n "$zip_file"; then
+    test -f "$zip_file" || { echo "--zip-file $zip_file doesn't exist" > /dev/stderr; exit 1; }
+elif test -f "$zip_uri"; then
     zip_file=$zip_uri
     zip_uri="file://$(realpath "$zip_file")"
 elif grep -q '^http' <<< "$zip_uri"; then
-    zip_file=/tmp/AeroSpork-tmp.zip
-    rm -rf $zip_file
-    curl -L "$zip_uri" -o $zip_file
+    # mktemp, because another account can have got to a fixed name in /tmp first. -f, because without
+    # it a 404 page is saved as the zip and its sha256 published in the cask.
+    zip_file="$(mktemp)"
+    trap 'rm -f "$zip_file"' EXIT
+    curl -fL "$zip_uri" -o "$zip_file"
 else
     echo "$zip_uri doesn't exist" > /dev/stderr; exit 1
 fi
@@ -134,7 +141,8 @@ $manpages
 
   # Everything the app writes outside its own bundle. Both casks install the same release
   # \`AeroSpork.app\`, so both carry bundle id com.wbs.aerospork and these paths are correct for
-  # either. Not listed: the CLI socket in /tmp, which is recreated every launch, and the
+  # either. Not listed: the CLI sockets, in the per-user temporary directory and in /tmp, which are
+  # recreated every launch and which macOS clears, and the
   # SMAppService login item, which macOS drops with the app.
   #
   # \`~/.config/aerospork\` is the XDG config location with XDG_CONFIG_HOME unset. A user who has
@@ -144,6 +152,7 @@ $manpages
     "~/.config/aerospork",
     "~/Library/Caches/com.wbs.aerospork",
     "~/Library/HTTPStorages/com.wbs.aerospork",
+    "~/Library/Logs/com.wbs.aerospork",
     "~/Library/Preferences/com.wbs.aerospork.plist",
     "~/Library/Saved Application State/com.wbs.aerospork.savedState",
   ]

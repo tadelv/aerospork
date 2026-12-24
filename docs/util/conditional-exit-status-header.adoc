@@ -1,0 +1,8 @@
+ifndef::env-site[]
+== Exit status
+endif::[]
+
+ifdef::env-site[]
+[.lead]
+**EXIT STATUS**
+endif::[]

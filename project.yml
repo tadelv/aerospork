@@ -52,7 +52,7 @@ targets:
         # Notarization requirements
         ENABLE_HARDENED_RUNTIME: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
-        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2025 AeroSpork. All rights reserved."
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2025-2026 SEDR LLC. All rights reserved."
         # The name macOS shows: Settings window title, Force Quit, Login Items, and the
         # Accessibility permission prompt. Kept even though PRODUCT_NAME now matches it, because
         # macOS prefers CFBundleDisplayName over CFBundleName wherever it shows an app to a human,
@@ -104,22 +104,32 @@ targets:
     info:
       path: .aerospork-Info.plist
       properties:
-        # Sparkle. The feed is served from an Azure Static Web App rather than from the repo, so
-        # it stays reachable regardless of the repo's visibility. SUPublicEDKey is the public half
-        # of an EdDSA pair whose private half never leaves the release machine's login keychain;
-        # Sparkle refuses any update it cannot verify against it, so the key is what makes the
-        # channel safe, not the transport.
+        # Sparkle. The feed is served from Firebase Hosting (project aerospork-site) rather than from
+        # the repo, so it stays reachable regardless of the repo's visibility. SUPublicEDKey is the
+        # public half of an EdDSA pair whose private half never leaves the release machine's login
+        # keychain; Sparkle refuses any update it cannot verify against it, so the key is what makes
+        # the channel safe, not the transport.
         #
         # This URL is baked into each build at compile time, so changing it only affects builds
-        # made after the change. Copies of 1.1.0 and earlier ask for
-        # agreeable-glacier-0a845c510.7.azurestaticapps.net, which is the Static Web App's own
-        # default hostname and cannot be removed while the app exists: it keeps answering, and
-        # those copies keep updating. Retiring the Static Web App would strand them.
+        # made after the change. Copies of 1.1.0 and earlier ask the retired Azure hostname
+        # agreeable-glacier-0a845c510.7.azurestaticapps.net and no longer receive updates; see
+        # updates-site/README.md. Never change this URL to a host the project does not own.
         SUFeedURL: https://aerospork.app/appcast.xml
         SUPublicEDKey: +/aLciv0lm3XT3X1XqxDZs2U6d0jbvL65PsPBCxGObA=
-        # Checking is opt-in on first launch: Sparkle asks once rather than phoning home before
-        # the user has agreed to it.
-        SUEnableAutomaticChecks: false
+        # SUEnableAutomaticChecks is deliberately absent, because absent is what makes Sparkle ask,
+        # once, on the second launch, and check nothing until it has an answer. Set to `false` it means
+        # "never, and don't ask": this was set, and nobody got an update they did not go looking for.
+        # build-release.sh fails if it comes back.
+        #
+        # Check the archive's EdDSA signature before unpacking it, not after. Every enclosure
+        # generate_appcast writes is signed. It is the installed build that enforces this, so it
+        # starts with the update after the first build that has it.
+        SUVerifyUpdateBeforeExtraction: true
+        # A build refuses a feed without a valid signature: for 20 days it reports an error and offers
+        # nothing, and after that only a degraded mode. So publish-release.sh signs the feed and checks
+        # what is served before it finishes, and updates-site/appcast.xml can't be edited by hand any
+        # more, which breaks the signature. To change it, re-sign with `sign_update` and redeploy.
+        SURequireSignedFeed: true
     entitlements:
       path: resources/aerospork.entitlements
       properties:

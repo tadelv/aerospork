@@ -1,6 +1,6 @@
+import AppKit
 import Common
 import Sparkle
-import SwiftUI
 
 /// In-app updates.
 ///
@@ -13,42 +13,57 @@ import SwiftUI
 /// Info.plist (`resources/Info-Debug.plist` deliberately omits it), so Sparkle would look up
 /// nothing; `isEnabled` reflects that rather than showing a control that cannot work.
 @MainActor
-final class Updater: ObservableObject {
-  static let shared = Updater()
+final class Updater {
+    static let shared = Updater()
+    private let reminder = UpdateReminder()
 
-  /// `startingUpdater: false` because a menu-bar agent that pops an update window over whatever
-  /// you are doing, seconds after login, is hostile. `start()` is called once the app is up.
-  private let controller = SPUStandardUpdaterController(
-    startingUpdater: false,
-    updaterDelegate: nil,
-    userDriverDelegate: nil
-  )
+    /// `startingUpdater: false` because a menu-bar agent that pops an update window over whatever
+    /// you are doing, seconds after login, is hostile. `start()` is called once the app is up.
+    private lazy var controller = SPUStandardUpdaterController(
+        startingUpdater: false,
+        updaterDelegate: nil,
+        userDriverDelegate: reminder,
+    )
 
-  /// Whether this build can check at all. False in debug, and false in a release bundle whose
-  /// Info.plist somehow lost the key, which is worth surfacing rather than failing silently.
-  let isEnabled: Bool
+    /// Whether this build can check at all. False in debug, and false in a release bundle whose
+    /// Info.plist somehow lost the key, which is worth surfacing rather than failing silently.
+    let isEnabled: Bool
 
-  @Published var automaticallyChecks: Bool {
-    didSet { controller.updater.automaticallyChecksForUpdates = automaticallyChecks }
-  }
-
-  private init() {
-    isEnabled = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
-    automaticallyChecks = controller.updater.automaticallyChecksForUpdates
-  }
-
-  func start() {
-    guard isEnabled else {
-      debugLog("Updater: no SUFeedURL in this build, not starting Sparkle")
-      return
+    private init() {
+        isEnabled = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
     }
-    controller.startUpdater()
-  }
 
-  /// Explicit check, from the menu bar or Settings. Shows progress and "you are up to date",
-  /// which a background check deliberately does not.
-  func checkForUpdates() {
-    guard isEnabled else { return }
-    controller.checkForUpdates(nil)
-  }
+    func start() {
+        guard isEnabled else {
+            debugLog("Updater: no SUFeedURL in this build, not starting Sparkle")
+            return
+        }
+        controller.startUpdater()
+    }
+
+    /// Sparkle asks once whether to check automatically (`SUEnableAutomaticChecks` is absent on
+    /// purpose, `project.yml`). Settings ▸ General ▸ About is where that answer can be changed later.
+    var automaticallyChecksForUpdates: Bool {
+        get { controller.updater.automaticallyChecksForUpdates }
+        set { controller.updater.automaticallyChecksForUpdates = newValue }
+    }
+
+    /// Explicit check, from the menu bar or Settings. Shows progress and "you are up to date",
+    /// which a background check deliberately does not.
+    func checkForUpdates() {
+        guard isEnabled else { return }
+        controller.checkForUpdates(nil)
+    }
+}
+
+/// A menu-bar agent has no Dock icon to bounce, so a scheduled update's alert opens behind whatever
+/// you are working in and can sit there unseen. Bring it forward; it comes up at most once per release.
+private final class UpdateReminder: NSObject, SPUStandardUserDriverDelegate {
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
+        // The standard user driver calls this from the main thread (SPUUserDriver.h), so this is
+        // the same synchronous activation, stated in terms Swift 6 checks.
+        if handleShowingUpdate, !state.userInitiated { MainActor.assumeIsolated { NSApp.activate(ignoringOtherApps: true) } }
+    }
 }

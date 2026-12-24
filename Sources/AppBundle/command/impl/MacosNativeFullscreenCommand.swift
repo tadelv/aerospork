@@ -7,33 +7,35 @@ import Common
 ///
 /// The same applies to macos-native-minimize command
 struct MacosNativeFullscreenCommand: Command {
-  let args: MacosNativeFullscreenCmdArgs
+    let args: MacosNativeFullscreenCmdArgs
 
-  func run(_ env: CmdEnv, _ io: CmdIo) async throws -> Bool {
-    guard let target = args.resolveTargetOrReportError(env, io) else { return false }
-    guard let window = requireWindow(from: target, io) else { return false }
+    func run(_ env: CmdEnv, _ io: CmdIo) async throws -> Bool {
+        guard let target = args.resolveTargetOrReportError(env, io) else { return false }
+        guard let window = requireWindow(from: target, io) else { return false }
 
-    let prevState = try await window.isMacosFullscreen
-    let newState = resolveToggle(args.toggle, current: prevState)
+        let prevState = try await window.isMacosFullscreen
+        let newState = resolveToggle(args.toggle, current: prevState)
 
-    if newState == prevState {
-      let message = newState ? "Already fullscreen." : "Already not fullscreen."
-      return handleNoop(message, failIfNoop: args.failIfNoop, io: io)
+        if newState == prevState {
+            let message = newState ? "Already fullscreen." : "Already not fullscreen."
+            return handleNoop(message, failIfNoop: args.failIfNoop, io: io)
+        }
+        window.setNativeFullscreen(newState)
+        guard let workspace = window.visualWorkspace else {
+            return io.err(windowIsntPartOfTree(window))
+        }
+        if newState { // Enter fullscreen
+            window.leaveTilesForMacos(workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        } else { // Exit fullscreen
+            switch window.layoutReason {
+                // `workspace`, not the recorded `prevWorkspaceName`: this is the user un-fullscreening
+                // a window they are looking at right now, so its visual workspace is where it belongs.
+                case .macos(let prevParentKind, _):
+                    try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace)
+                default:
+                    try await window.relayoutWindow(on: workspace)
+            }
+        }
+        return true
     }
-    window.asMacWindow().setNativeFullscreen(newState)
-    guard let workspace = window.visualWorkspace else {
-      return io.err(windowIsntPartOfTree(window))
-    }
-    if newState { // Enter fullscreen
-      window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
-    } else { // Exit fullscreen
-      switch window.layoutReason {
-        case .macos(let prevParentKind):
-          try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace)
-        default:
-          try await window.relayoutWindow(on: workspace)
-      }
-    }
-    return true
-  }
 }

@@ -1,10 +1,11 @@
 # frozen_string_literal: true
-# `.ruby-version` names the interpreter this was written against, but nothing enforces it: the
-# `ruby` directive below stays commented so a newer Ruby still works (Ruby 3.5 dropped `logger` from
-# the default gems, hence the explicit dependency). CI never runs Ruby; only build-docs.sh does.
-# ruby file: '.ruby-version'
+# Single source of truth: .ruby-version. A duplicated range here can drift from the version
+# actually installed and used by CI and by build-docs.sh.
+ruby file: '.ruby-version'
 
 source "https://rubygems.org"
-gem 'asciidoctor', '2.0.23'
-gem 'pygments.rb', '3.0'
-gem 'logger'
+gem 'asciidoctor', '2.0.26'
+gem 'pygments.rb', '5.0.0'
+# asciidoctor requires these, and Ruby 4 no longer ships them as default gems.
+gem 'logger', '1.7.0'
+gem 'ostruct', '0.6.3'

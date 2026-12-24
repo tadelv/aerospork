@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 cd "$(dirname "$0")"
 source ./script/setup.sh
 
@@ -9,20 +10,25 @@ build_version="0.0.0-SNAPSHOT"
 # never existed in any keychain -- so a plain `./build-release.sh` built everything and then died at
 # the CLI signing step with "no identity found", after ~10 minutes of work.
 codesign_identity=""
+# --arch-only: a smoke check of the Release configuration for this Mac's architecture, which a release
+# pull request runs once. Release-only compile errors and signing faults show up in minutes, not at
+# publish time. It skips notarization and the universal-binary checks. Nothing is ever published here.
+arch_only=false
 while test $# -gt 0; do
     case $1 in
         --build-version) build_version="$2"; shift 2;;
         --codesign-identity) codesign_identity="$2"; shift 2;;
+        --arch-only) arch_only=true; shift 1;;
         *) echo "Unknown option $1" > /dev/stderr; exit 1 ;;
     esac
 done
 if test -z "$codesign_identity"; then codesign_identity="$(default_signing_identity)"; fi
 warn_if_only_app_store_distribution
 
-# Put Sources/Common/versionGenerated.swift back the way it was before this script stamped the
-# release version into it.
+# Put Sources/Common/versionGenerated.swift and gitHashGenerated.swift back the way they were before
+# this script stamped the release version and the commit into them, on success and on failure alike.
 #
-# It is a CHECKED-IN generated file whose committed value has to equal what `generate.sh` produces
+# Each is a CHECKED-IN generated file whose committed value has to equal what `generate.sh` produces
 # with no arguments, because run-tests.sh runs `generate.sh --all` and then fails on a dirty tree.
 # Without this restore, every release leaves the tree modified, and the next `git commit -a` -- the
 # appcast update, right after -- silently sweeps the stamped version into the repo and breaks CI on
@@ -31,11 +37,15 @@ warn_if_only_app_store_distribution
 version_file="Sources/Common/versionGenerated.swift"
 version_file_backup="$(mktemp)"
 cp "$version_file" "$version_file_backup"
-restore_version_file() {
+git_hash_file="Sources/Common/gitHashGenerated.swift"
+git_hash_file_backup="$(mktemp)"
+cp "$git_hash_file" "$git_hash_file_backup"
+restore_generated_files() {
     cp "$version_file_backup" "$version_file"
-    rm -f "$version_file_backup"
+    cp "$git_hash_file_backup" "$git_hash_file"
+    rm -f "$version_file_backup" "$git_hash_file_backup"
 }
-trap restore_version_file EXIT
+trap restore_generated_files EXIT
 # Fail here rather than after the build: signing is the last step, and discovering there is no
 # identity then wastes the entire universal build.
 if test -z "$codesign_identity"; then
@@ -47,7 +57,7 @@ fi
 echo "Signing with: $codesign_identity"
 
 generate-git-hash() {
-cat > Sources/Common/gitHashGenerated.swift <<EOF
+cat > "$git_hash_file" <<EOF
 public let gitHash = "$(git rev-parse HEAD)"
 public let gitShortHash = "$(git rev-parse --short HEAD)"
 EOF
@@ -65,21 +75,20 @@ EOF
 ./script/check-uncommitted-files.sh
 ./generate.sh --build-version "$build_version" --codesign-identity "$codesign_identity"
 
+swift_arch_flags=(--arch arm64 --arch x86_64)
+xcode_arch_settings=()
+if "$arch_only"; then
+    swift_arch_flags=(--arch "$(uname -m)")
+    xcode_arch_settings=(ARCHS="$(uname -m)")
+fi
+
 generate-git-hash
-swift build -c release --arch arm64 --arch x86_64 --product aerospork # CLI
+# The CLI builds from Package.resolved and nothing newer, as the app does below.
+swift build -c release "${swift_arch_flags[@]}" --only-use-versions-from-resolved-file --product aerospork # CLI
 # SwiftPM moved the universal product out of .build/apple/Products/Release (it is
 # .build/out/Products/Release on Swift 6.x), so the old hardcoded path silently stopped existing and
 # the `cp` below died. Ask the toolchain where it put the binary instead of guessing.
-cli_bin_path="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path | tail -1)"
-
-# todo: make xcodebuild use the same toolchain as swift
-# toolchain="$(plutil -extract CFBundleIdentifier raw ~/Library/Developer/Toolchains/swift-6.1-RELEASE.xctoolchain/Info.plist)"
-# xcodebuild -toolchain "$toolchain" \
-# Unfortunately, Xcode 16 fails with:
-#     2025-05-05 15:51:15.618 xcodebuild[4633:13690815] Writing error result bundle to /var/folders/s1/17k6s3xd7nb5mv42nx0sd0800000gn/T/ResultBundle_2025-05-05_15-51-0015.xcresult
-#     xcodebuild: error: Could not resolve package dependencies:
-#       <unknown>:0: warning: legacy driver is now deprecated; consider avoiding specifying '-disallow-use-new-driver'
-#     <unknown>:0: error: unable to execute command: <unknown>
+cli_bin_path="$(swift build -c release "${swift_arch_flags[@]}" --show-bin-path | tail -1)"
 
 rm -rf .release && mkdir .release
 
@@ -91,28 +100,71 @@ xcodebuild -version
 # `aerospork` executable product in Package.swift. When it picks the package it builds a bare
 # Mach-O, reports "BUILD SUCCEEDED", and the next line fails on a missing AeroSpork.app -- after
 # the full universal build. Naming the project makes the choice deterministic.
+#
+# The two package flags make Xcode build the revisions in Package.resolved, which generate.sh copies
+# into the workspace, and fail rather than resolve anything else: a moved upstream tag would otherwise
+# put other code into a signed release.
 xcodebuild-pretty .release/xcodebuild.log clean build \
     -project aerospork.xcodeproj \
     -scheme aerospork \
     -destination "generic/platform=macOS" \
     -configuration "$xcode_configuration" \
-    -derivedDataPath .xcode-build
+    -derivedDataPath .xcode-build \
+    -onlyUsePackageVersionsFromResolvedFile \
+    -disableAutomaticPackageResolution \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) AEROSPORK_BUNDLED' \
+    ${xcode_arch_settings[@]+"${xcode_arch_settings[@]}"}
 
-# Revert ONLY the file `generate-git-hash` stamped above. This used to be a bare `git checkout .`,
-# which discards every uncommitted change in the working tree -- and the "guard" that was supposed
-# to prevent that (script/check-uncommitted-files.sh) exits 0 after merely printing a warning.
-git checkout -- Sources/Common/gitHashGenerated.swift
+# And check it, since a flag that stops working fails soft: every checkout Xcode built from must be
+# the revision Package.resolved pins.
+python3 - Package.resolved .xcode-build/SourcePackages/workspace-state.json <<'EOF'
+import json, sys
+pinned = {p["identity"]: p["state"]["revision"] for p in json.load(open(sys.argv[1]))["pins"]}
+built = {d["packageRef"]["identity"]: d["state"].get("checkoutState", {}).get("revision")
+         for d in json.load(open(sys.argv[2]))["object"]["dependencies"]}
+if built != pinned:
+    print("!!! The release built other package revisions than Package.resolved pins !!!", file=sys.stderr)
+    for name in sorted(n for n in set(pinned) | set(built) if pinned.get(n) != built.get(n)):
+        print(f"    {name}: pinned {pinned.get(name)}, built {built.get(name)}", file=sys.stderr)
+    sys.exit(1)
+EOF
 
 # -R, not -r: a framework's Versions/Current and top-level stubs are symlinks, and flattening
 # them into regular files makes codesign fail with "bundle format is ambiguous".
 cp -R ".xcode-build/Build/Products/$xcode_configuration/AeroSpork.app" .release
-cp -r "$cli_bin_path/aerospork" .release
+
+# Sparkle's Downloader and Installer XPC services serve only sandboxed apps that opt in with
+# SUEnableDownloaderService or SUEnableInstallerLauncherService. AeroSpork is not sandboxed and sets
+# neither, so the services never run: they are signed code in the bundle for nothing. Updates go
+# through Autoupdate and Updater.app, which stay. Opting in later means keeping the services.
+sparkle_framework=.release/AeroSpork.app/Contents/Frameworks/Sparkle.framework
+for key in SUEnableDownloaderService SUEnableInstallerLauncherService; do
+    if /usr/libexec/PlistBuddy -c "Print :$key" .release/AeroSpork.app/Contents/Info.plist > /dev/null 2>&1; then
+        echo "!!! $key is set in Info.plist: Sparkle needs its XPC services, so do not strip them !!!"
+        exit 1
+    fi
+done
+rm -rf "$sparkle_framework/XPCServices" "$sparkle_framework/Versions/Current/XPCServices"
+cp -R "$cli_bin_path/aerospork" .release
+
+# Drop debug records that name local object files. Keep the build products intact for debugging.
+# Check both slices as raw bytes, including paths embedded by Swift outside the debug records.
+app_executable=.release/AeroSpork.app/Contents/MacOS/AeroSpork
+xcrun strip -S "$app_executable" .release/aerospork
+python3 - "$app_executable" .release/aerospork <<'EOF'
+import os, pathlib, sys
+paths = (os.getcwdb(), os.fsencode(os.path.expanduser("~")), b"/Users/", b"/private/var/folders/")
+for name in sys.argv[1:]:
+    data = pathlib.Path(name).read_bytes()
+    if any(path in data for path in paths):
+        sys.exit(f"Local build path in {name}. Refusing to sign.")
+EOF
 
 ################
 ### SIGN CLI ###
 ################
 
-codesign -s "$codesign_identity" --options runtime --timestamp .release/aerospork
+codesign -s "$codesign_identity" --options runtime --timestamp --force .release/aerospork
 
 # Put the CLI INSIDE the app bundle, and ship that copy.
 #
@@ -128,16 +180,14 @@ codesign -s "$codesign_identity" --options runtime --timestamp .release/aerospor
 # because that is the classic notarization rejection.
 # Sign Sparkle's nested code BEFORE the CLI and the outer bundle. Signing is inside-out: sealing
 # the app first and then touching anything inside it invalidates the outer signature, which
-# notarization rejects. Sparkle's XPC helpers each need their own signature.
+# notarization rejects. Sparkle's helpers each need their own signature.
 if test -d .release/AeroSpork.app/Contents/Frameworks; then
     # Deepest first, so each nested bundle is sealed before the thing that contains it. Sparkle's
     # helpers live at fixed paths inside the framework, so they are named rather than globbed --
     # a glob also matched Versions/B/... and signed the same code twice through two paths, which
     # is how the framework ended up reported as an ambiguous bundle format.
-    sparkle=.release/AeroSpork.app/Contents/Frameworks/Sparkle.framework
+    sparkle=$sparkle_framework
     for nested in \
-        "$sparkle/Versions/Current/XPCServices/Downloader.xpc" \
-        "$sparkle/Versions/Current/XPCServices/Installer.xpc" \
         "$sparkle/Versions/Current/Updater.app" \
         "$sparkle/Versions/Current/Autoupdate" \
         "$sparkle"
@@ -148,9 +198,7 @@ if test -d .release/AeroSpork.app/Contents/Frameworks; then
 fi
 
 cp .release/aerospork .release/AeroSpork.app/Contents/MacOS/aerospork-cli
-# --force: the copy already carries the signature from the line above; codesign refuses to
-# re-sign otherwise with "is already signed".
-codesign -s "$codesign_identity" --options runtime --timestamp --force .release/AeroSpork.app/Contents/MacOS/aerospork-cli
+codesign --verify --strict .release/AeroSpork.app/Contents/MacOS/aerospork-cli
 # Re-sign the bundle: adding a file invalidates the enclosing signature and its CodeResources seal.
 codesign -s "$codesign_identity" --options runtime --timestamp --force \
     --entitlements resources/aerospork.entitlements .release/AeroSpork.app
@@ -291,7 +339,7 @@ check-package-contents() {
 # enforces. An unsigned stray still fails, which is the case the original check was written for.
 while IFS= read -r bundle_file; do
     case "$bundle_file" in .release/AeroSpork.app/Contents/MacOS/*) continue ;; esac
-    file -b "$bundle_file" | grep -q 'Mach-O' || continue
+    file -b "$bundle_file" | grep 'Mach-O' > /dev/null || continue
     if ! codesign -v --strict "$bundle_file" > /dev/null 2>&1; then
         echo "!!! Unsigned nested binary will fail notarization: $bundle_file !!!"
         codesign -dv "$bundle_file" 2>&1 | head -3
@@ -300,7 +348,7 @@ while IFS= read -r bundle_file; do
 done < <(find .release/AeroSpork.app -type f)
 
 check-universal-binary() {
-    if ! file "$1" | grep --fixed-string -q "Mach-O universal binary with 2 architectures: [x86_64:Mach-O 64-bit executable x86_64] [arm64"; then
+    if ! file "$1" | grep --fixed-string "Mach-O universal binary with 2 architectures: [x86_64:Mach-O 64-bit executable x86_64] [arm64" > /dev/null; then
         echo "$1 is not a universal binary"
         exit 1
     fi
@@ -323,9 +371,25 @@ for su_key in SUFeedURL SUPublicEDKey; do
         exit 1
     fi
 done
+# Fails soft the other way too. Any value here stops Sparkle asking, and `false` then means no update
+# is ever offered unless someone goes looking for one: see project.yml.
+if /usr/libexec/PlistBuddy -c "Print :SUEnableAutomaticChecks" .release/AeroSpork.app/Contents/Info.plist > /dev/null 2>&1; then
+    echo "!!! SUEnableAutomaticChecks is set in Info.plist: Sparkle will never ask to check for updates !!!"
+    exit 1
+fi
+if test "$(/usr/libexec/PlistBuddy -c "Print :SURequireSignedFeed" .release/AeroSpork.app/Contents/Info.plist 2> /dev/null)" != "true"; then
+    echo "!!! SURequireSignedFeed is not on in Info.plist: anyone who can serve the feed can offer an old version !!!"
+    exit 1
+fi
+if test "$(/usr/libexec/PlistBuddy -c "Print :SUVerifyUpdateBeforeExtraction" .release/AeroSpork.app/Contents/Info.plist 2> /dev/null)" != true; then
+    echo "!!! SUVerifyUpdateBeforeExtraction is not on in Info.plist: updates get unpacked before they are verified !!!"
+    exit 1
+fi
 
-check-universal-binary .release/AeroSpork.app/Contents/MacOS/AeroSpork
-check-universal-binary .release/aerospork
+if ! "$arch_only"; then
+    check-universal-binary .release/AeroSpork.app/Contents/MacOS/AeroSpork
+    check-universal-binary .release/aerospork
+fi
 
 check-contains-hash .release/AeroSpork.app/Contents/MacOS/AeroSpork
 check-contains-hash .release/aerospork
@@ -335,7 +399,11 @@ codesign -v .release/aerospork
 
 # Notarize the .app before it is zipped, so the stapled ticket travels inside the archive and the
 # app validates on a machine that is offline or behind a firewall.
-notarize .release/AeroSpork.app
+if "$arch_only"; then
+    echo "--arch-only: not notarized, and the binaries are $(uname -m) only. Do not ship this build."
+else
+    notarize .release/AeroSpork.app
+fi
 
 # The standalone .release/aerospork is deliberately NOT notarized separately. It is the same binary
 # that was embedded at Contents/MacOS/aerospork-cli before the .app was notarized, so it is already

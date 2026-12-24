@@ -1,4 +1,5 @@
 @testable import AppBundle
+import AppKit
 import Common
 import XCTest
 
@@ -8,35 +9,35 @@ import XCTest
 /// happens to die -- usually the main actor -- and the subscriptions deinit off their AX thread.
 /// `AxSubscription.deinit` used to make that a fatal thread-token check.
 final class AxSubscriptionTeardownTest: XCTestCase {
-  /// The exact dropped-cleanup path: subscriptions live inside a `ThreadGuardedValue`, the
-  /// destroy() block never runs, and the wrapper is released on the main actor. Reaching the end
-  /// of the test is the assertion -- the old code died in `AxSubscription.deinit`.
-  @MainActor
-  func testDroppedCleanupReleaseOnMainActorDoesNotCrash() {
-    let token = AxAppThreadToken(pid: getpid(), idForDebug: "test-ax-thread")
-    var holder: ThreadGuardedValue<[AxSubscription]>? = nil
-    $axTaskLocalAppThreadToken.withValue(token) {
-      guard let obs = AXObserver.new(getpid(), { _, _, _, _ in }) else { die() }
-      let subscription = AxSubscription(obs: obs, ax: AXUIElementCreateSystemWide())
-      holder = ThreadGuardedValue([subscription]) // what MacApp.appAxSubscriptions does
+    /// The exact dropped-cleanup path: subscriptions live inside a `ThreadGuardedValue`, the
+    /// destroy() block never runs, and the wrapper is released on the main actor. Reaching the end
+    /// of the test is the assertion -- the old code died in `AxSubscription.deinit`.
+    @MainActor
+    func testDroppedCleanupReleaseOnMainActorDoesNotCrash() {
+        let token = AxAppThreadToken(pid: getpid(), idForDebug: "test-ax-thread")
+        var holder: ThreadGuardedValue<[AxSubscription]>? = nil
+        $axTaskLocalAppThreadToken.withValue(token) {
+            guard let obs = AXObserver.new(getpid(), { _, _, _, _ in }) else { die() }
+            let subscription = AxSubscription.subscribe(obs, AXUIElementCreateSystemWide(), []).orDie()
+            holder = ThreadGuardedValue([subscription])
+        }
+        XCTAssertNotNil(holder)
+        holder = nil // the queued cleanup was dropped, so this release lands on the main actor
     }
-    holder = nil // the queued cleanup was dropped, so this release lands on the main actor
-  }
 
-  /// Normal teardown is untouched: releasing a subscription on its owning thread still removes
-  /// the run-loop source.
-  func testOnThreadReleaseStillRemovesRunLoopSource() {
-    let token = AxAppThreadToken(pid: getpid(), idForDebug: "test-ax-thread")
-    $axTaskLocalAppThreadToken.withValue(token) {
-      guard let obs = AXObserver.new(getpid(), { _, _, _, _ in }) else { die() }
-      let source = AXObserverGetRunLoopSource(obs)
-      CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
-      assertTrue(CFRunLoopContainsSource(CFRunLoopGetCurrent(), source, .defaultMode))
-
-      var subscription: AxSubscription? = AxSubscription(obs: obs, ax: AXUIElementCreateSystemWide())
-      subscription = nil // deinit on the owning thread must tear the source down
-
-      assertFalse(CFRunLoopContainsSource(CFRunLoopGetCurrent(), source, .defaultMode))
+    // The observer is now shared by the app. Releasing one window's subscription on
+    // its owning thread must not remove the run-loop source used by the others.
+    func testOnThreadReleaseLeavesSharedObserverRunning() throws {
+        let token = AxAppThreadToken(pid: getpid(), idForDebug: "test-ax-thread")
+        try $axTaskLocalAppThreadToken.withValue(token) {
+            let obs = try XCTUnwrap(AXObserver.new(getpid()) { _, _, _, _ in })
+            let source = AXObserverGetRunLoopSource(obs)
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+            defer { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .defaultMode) }
+            var subscription = AxSubscription.subscribe(obs, AXUIElementCreateSystemWide(), [])
+            XCTAssertNotNil(subscription)
+            subscription = nil
+            XCTAssertTrue(CFRunLoopContainsSource(CFRunLoopGetCurrent(), source, .defaultMode))
+        }
     }
-  }
 }

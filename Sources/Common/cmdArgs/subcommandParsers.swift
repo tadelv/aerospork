@@ -1,28 +1,27 @@
 let subcommandParsers: [String: any SubCommandParserProtocol] = initSubcommands()
 
 protocol SubCommandParserProtocol<T>: Sendable {
-  associatedtype T where T: CmdArgs
-  var _parse: @Sendable ([String]) -> ParsedCmd<T> { get }
+    associatedtype T where T: CmdArgs
+    var _parse: @Sendable ([String]) -> ParsedCmd<T> { get }
 }
 
 extension SubCommandParserProtocol {
-  func parse(args: [String]) -> ParsedCmd<any CmdArgs> {
-    _parse(args).map { $0 }
-  }
+    func parse(args: [String]) -> ParsedCmd<any CmdArgs> {
+        _parse(args).map { $0 }
+    }
+
+    var info: CmdStaticInfo { T.info }
+    var optionNames: [String] { T.parser.options.keys.sorted() }
 }
 
 struct SubCommandParser<T: CmdArgs>: SubCommandParserProtocol, Sendable {
-  let _parse: @Sendable ([String]) -> ParsedCmd<T>
+    let _parse: @Sendable ([String]) -> ParsedCmd<T>
 
-  init(_ parser: @escaping @Sendable ([String]) -> ParsedCmd<T>) {
-    _parse = parser
-  }
+    init(_ parser: @escaping @Sendable ([String]) -> ParsedCmd<T>) {
+        _parse = parser
+    }
 
-  init(_ raw: @escaping @Sendable (EquatableNoop<[String]>) -> T) {
-    _parse = { args in parseSpecificCmdArgs(raw(.init(args)), args) }
-  }
-
-  init(_ raw: @escaping @Sendable ([String]) -> T) {
-    _parse = { args in parseSpecificCmdArgs(raw(args), args) }
-  }
+    init(_ raw: @escaping @Sendable ([String]) -> T) {
+        _parse = { args in parseSpecificCmdArgs(raw(args), args) }
+    }
 }
